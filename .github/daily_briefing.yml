@@ -1,4 +1,4 @@
-name: Daily GitHub & AI Intel Briefing
+name: Daily AI Briefing
 
 on:
   schedule:
