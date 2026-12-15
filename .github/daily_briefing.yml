@@ -2,8 +2,8 @@ name: Daily GitHub & AI Intel Briefing
 
 on:
   schedule:
-    # 每天 UTC 00:00 运行（即北京时间早上 08:00）
-    - cron: '0 0 * * *'
+    # 避开整点高峰：每天 UTC 00:13（北京时间 08:13）自动运行，秒分配不排队
+    - cron: '13 0 * * *'
   workflow_dispatch:
 
 permissions:
@@ -23,15 +23,17 @@ jobs:
 
       - name: Run Briefing Script
         env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
         run: python3 ai_morning_briefing.py
 
       - name: Save Briefing & History
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add briefing_*.md sent_history.json
-          git diff --staged --quiet || git commit -m "chore: update daily intel and dedup history"
-          git push
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add briefing_*.md sent_history.json || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: save daily AI intel briefing"
+            git push
+          fi
