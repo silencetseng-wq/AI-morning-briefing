@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 全免费 GitHub + AI 行业情报早报自动化脚本（零第三方依赖，纯 Python 3 标准库）
-终极 15 条大容量版：
-1. 多线程并发抓取 11 个信源（3 秒内完成抓取），每源抓取上限提升至 8 条
-2. 每次精选 15 条高价值项目（突破 Discord 单条 10 卡片上限，自动分两批连续推送）
-3. 内置 sent_history.json 7 天滚动去重，杜绝重复推送
-4. 针对 Google 免费 API 晚高峰 503 拥堵增加快速重试 + 无备用 Key 自动保底降级（永不红叉崩溃）
+Groq 极速主力（2026最新免费模型池：qwen/qwen3-32b + openai/gpt-oss-120b）+ Gemini 双引擎 15 条版：
+1. 多线程并发抓取 11 个信源（3 秒内完成抓取）
+2. 优先使用 Groq 免费高速 API（1~2 秒秒出全中文总结，不排队）
+3. 自动回退 Google Gemini 免费版 + 无可用引擎时保底降级（永不红叉崩溃）
+4. 内置 sent_history.json 7 天滚动去重 + Discord 自动分批多卡片推送
 """
 
 import argparse
@@ -37,7 +37,12 @@ RSS_FEEDS = [
     ("Reddit r/n8n", "https://www.reddit.com/r/n8n/top/.rss?t=day"),
 ]
 
-# 2. Google AI Studio 免费模型回退链
+# 2. 2026年12月 Groq 免费版最新主力模型池 + Gemini 双保险回退链
+GROQ_MODELS = (
+    [os.environ["GROQ_MODEL"]]
+    if os.environ.get("GROQ_MODEL")
+    else ["qwen/qwen3-32b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+)
 GEMINI_MODELS = (
     [os.environ["GEMINI_MODEL"]]
     if os.environ.get("GEMINI_MODEL")
@@ -68,8 +73,8 @@ def save_history(history: dict[str, str]) -> None:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
 
-def strip_html(raw_text: str, max_len: int = 350) -> str:
-    """去除 HTML 标签并压缩空白。"""
+def strip_html(raw_text: str, max_len: int = 240) -> str:
+    """去除 HTML 标签并压缩空白，控制在 240 字内以适配 Groq 免费每分钟 Token 限额。"""
     if not raw_text:
         return ""
     text = html.unescape(raw_text)
@@ -105,7 +110,7 @@ def fetch_rss_items(source_name: str, url: str, cutoff: datetime.datetime) -> li
     """抓取并解析单个 RSS / Atom 源（单源超时 10 秒）。"""
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "AI-Intel-Bot/2.2 (+https://github.com)"},
+        headers={"User-Agent": "AI-Intel-Bot/2.4 (+https://github.com)"},
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
         xml_bytes = resp.read()
@@ -129,10 +134,10 @@ def parse_feed_xml(source_name: str, xml_bytes: bytes, cutoff: datetime.datetime
                 continue
             items.append({
                 "source": source_name,
-                "title": strip_html(title, 180),
+                "title": strip_html(title, 160),
                 "link": link,
                 "published": pub_raw,
-                "summary": strip_html(desc, 350),
+                "summary": strip_html(desc, 240),
             })
         return items
 
@@ -163,16 +168,16 @@ def parse_feed_xml(source_name: str, xml_bytes: bytes, cutoff: datetime.datetime
             continue
         items.append({
             "source": source_name,
-            "title": strip_html(title, 180),
+            "title": strip_html(title, 160),
             "link": link,
             "published": pub_raw,
-            "summary": strip_html(desc, 350),
+            "summary": strip_html(desc, 240),
         })
     return items
 
 
-def balanced_sample(items: list[dict], total_limit: int = 35) -> list[dict]:
-    """按信源轮询均衡抽样，避免靠前的信源把后面的 GitHub/Reddit 挤掉。"""
+def balanced_sample(items: list[dict], total_limit: int = 26) -> list[dict]:
+    """按信源轮询均衡抽样，控制总 Token 在 Groq 免费层 6000 TPM 安全线内。"""
     by_source: dict[str, list[dict]] = {}
     for it in items:
         by_source.setdefault(it["source"], []).append(it)
@@ -188,24 +193,25 @@ def balanced_sample(items: list[dict], total_limit: int = 35) -> list[dict]:
 
 
 def build_prompt(items: list[dict]) -> str:
-    """构造 15 条精选结构化 JSON 情报分析 Prompt。"""
-    sampled = balanced_sample(items, total_limit=35)
+    """构造 15 条全中文精选结构化 JSON 情报分析 Prompt。"""
+    sampled = balanced_sample(items, total_limit=26)
     articles_block = "\n\n".join(
         f"[{idx}] 来源: {it['source']}\n标题: {it['title']}\n链接: {it['link']}\n摘要: {it['summary']}"
         for idx, it in enumerate(sampled, 1)
     )
     return (
-        f"你是资深开源技术与AI行业情报官。请从以下资讯中剔除纯资料合集(Awesome-xxx)和软文，"
-        f"精选最有工程或商业价值的前 {TARGET_ITEM_COUNT} 条（不足则全选，优先硬核 GitHub 开源项目与 AI 突破），严格输出纯 JSON（不要 ```json 标记）：\n"
+        f"你是资深开源技术与AI行业情报官。请阅读以下资讯，剔除纯资料合集(Awesome-xxx)和软文，"
+        f"精选最有工程或商业价值的前 {TARGET_ITEM_COUNT} 条（不足则全选，优先硬核 GitHub 开源项目与 AI 突破），"
+        "全部翻译并提炼为简体中文，严格输出合法纯 JSON 对象（不要包含 ```json 代码块标记）：\n"
         "{\n"
         '  "x_post": "挑最炸裂的一条，写一段90字以内、犀利有观点的中文X(Twitter)短评",\n'
         '  "items": [\n'
         "    {\n"
-        '      "title": "项目名或简短中文标题（GitHub项目请保留仓库名）",\n'
+        '      "title": "项目名或简短中文标题（GitHub项目请保留仓库名，如 owner/repo：一句话中文说明）",\n'
         '      "category": "GitHub开源 / 模型突破 / 效率工具 三选一",\n'
         '      "stars": 5,\n'
-        '      "tldr": "一句话看懂它是什么（25字内）",\n'
-        '      "pain_point": "解决什么开发或自动化痛点，比旧方案强在哪（45字内）",\n'
+        '      "tldr": "一句话看懂它是什么（25字内中文）",\n'
+        '      "pain_point": "解决什么开发或自动化痛点，比旧方案强在哪（45字内中文）",\n'
         '      "use_case": "适用场景（如：本地部署、Agent开发、工作流自动化）",\n'
         '      "url": "原始链接"\n'
         "    }\n"
@@ -216,16 +222,74 @@ def build_prompt(items: list[dict]) -> str:
 
 
 def extract_json_from_text(raw: str) -> dict:
-    """稳健提取模型返回的 JSON。"""
+    """稳健提取模型返回的 JSON（自动剥离 Qwen3 思维链 <think> 标签或代码块）。"""
     cleaned = raw.strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.S).strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        cleaned = cleaned[start : end + 1]
     return json.loads(cleaned)
 
 
+def call_groq_free(prompt: str, api_key: str) -> dict:
+    """调用 Groq 免费高速推理 API（OpenAI 兼容接口，支持 JSON 模式）。"""
+    last_err = None
+    for model in GROQ_MODELS:
+        payload_dict: dict = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": "你是一个只输出严格合法 JSON 的中文技术情报分析助手。"},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.3,
+        }
+        # Qwen3 关闭冗长思考输出，避免消耗多余 Token 与时间
+        if "qwen3" in model:
+            payload_dict["reasoning_effort"] = "none"
+
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/chat/completions",
+            data=json.dumps(payload_dict).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+                "User-Agent": "AI-Intel-Bot/2.4",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            choices = data.get("choices") or []
+            if not choices:
+                raise RuntimeError(f"Groq ({model}) 未返回内容: {data}")
+            raw_text = choices[0]["message"]["content"]
+            parsed = extract_json_from_text(raw_text)
+            print(f"[OK] 使用 Groq ({model}) 秒速生成 {len(parsed.get('items', []))} 条全中文早报")
+            return parsed
+        except urllib.error.HTTPError as exc:
+            err_body = exc.read().decode("utf-8", errors="replace")
+            last_err = f"Groq ({model}) HTTP {exc.code}: {err_body}"
+            if exc.code in (400, 404, 429, 500, 502, 503, 504):
+                print(f"[INFO] Groq ({model}) 返回 {exc.code}，切换下一个 Groq 模型...")
+                time.sleep(1)
+                continue
+            raise RuntimeError(last_err) from exc
+        except (TimeoutError, urllib.error.URLError, json.JSONDecodeError) as exc:
+            last_err = f"Groq ({model}) 异常: {exc}"
+            print(f"[INFO] Groq ({model}) 解析或网络异常，切换下一个模型...")
+            time.sleep(1)
+            continue
+    raise RuntimeError(last_err or "所有 Groq 免费模型均不可用")
+
+
 def call_gemini_free(prompt: str, api_key: str) -> dict:
-    """调用 Google Gemini 免费版 API（单次超时 55 秒 + 503 快速切换）。"""
+    """调用 Google Gemini 免费版 API 作为双保险引擎。"""
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -234,8 +298,7 @@ def call_gemini_free(prompt: str, api_key: str) -> dict:
         },
     }).encode("utf-8")
     last_err = None
-    attempt_sequence = [GEMINI_MODELS[0]] + GEMINI_MODELS
-    for idx, model in enumerate(attempt_sequence, 1):
+    for model in GEMINI_MODELS:
         endpoint = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent"
@@ -247,7 +310,7 @@ def call_gemini_free(prompt: str, api_key: str) -> dict:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=55) as resp:
+            with urllib.request.urlopen(req, timeout=45) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             candidates = data.get("candidates") or []
             if not candidates:
@@ -255,57 +318,26 @@ def call_gemini_free(prompt: str, api_key: str) -> dict:
             parts = candidates[0].get("content", {}).get("parts", [])
             raw_text = "".join(p.get("text", "") for p in parts).strip()
             parsed = extract_json_from_text(raw_text)
-            print(f"[OK] 使用模型 {model} 生成 {len(parsed.get('items', []))} 条结构化早报")
+            print(f"[OK] 使用 Gemini ({model}) 生成 {len(parsed.get('items', []))} 条结构化早报")
             return parsed
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
             last_err = f"Gemini API ({model}) HTTP {exc.code}: {err_body}"
             if exc.code in (404, 429, 500, 502, 503, 504):
-                wait_sec = 4 if exc.code == 503 else 2
-                print(f"[INFO] 第{idx}次尝试 {model} 返回 {exc.code}，{wait_sec}秒后继续...")
-                time.sleep(wait_sec)
+                print(f"[INFO] Gemini {model} 返回 {exc.code}，2秒后继续...")
+                time.sleep(2)
                 continue
             raise RuntimeError(last_err) from exc
         except (TimeoutError, urllib.error.URLError, json.JSONDecodeError) as exc:
             last_err = f"Gemini API ({model}) 超时或解析异常: {exc}"
-            print(f"[INFO] 第{idx}次尝试 {model} 超时/异常，2秒后切换...")
+            print(f"[INFO] Gemini {model} 超时/异常，2秒后切换...")
             time.sleep(2)
             continue
     raise RuntimeError(last_err or "所有 Gemini 免费模型均暂时拥堵不可用")
 
 
-def call_openrouter_free(prompt: str, api_key: str) -> dict:
-    """调用 OpenRouter 免费模型路由作为兜底。"""
-    payload = json.dumps({
-        "model": "openrouter/free",
-        "messages": [{"role": "user", "content": prompt}],
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        "https://openrouter.ai/api/v1/chat/completions",
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-            "User-Agent": "AI-Intel-Bot/2.2",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        choices = data.get("choices") or []
-        if not choices:
-            raise RuntimeError(f"OpenRouter 未返回内容: {data}")
-        used_model = data.get("model", "openrouter/free")
-        print(f"[OK] 使用备用模型 {used_model} 生成早报")
-        return extract_json_from_text(choices[0]["message"]["content"])
-    except urllib.error.HTTPError as exc:
-        err_body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"OpenRouter HTTP {exc.code}: {err_body}") from exc
-
-
 def build_fallback_report(items: list[dict]) -> dict:
-    """当所有免费大模型接口全线拥堵 503 时，自动生成 15 条精选保底卡片。"""
+    """当所有大模型接口均不可用时，自动生成 15 条精选保底卡片。"""
     sampled = balanced_sample(items, total_limit=TARGET_ITEM_COUNT)
     fallback_items = []
     for it in sampled:
@@ -317,12 +349,12 @@ def build_fallback_report(items: list[dict]) -> dict:
             "category": cat,
             "stars": 4,
             "tldr": summary[:60] + ("..." if len(summary) > 60 else ""),
-            "pain_point": f"来源：{src}（当前免费大模型接口高峰拥堵，已自动为您直出原文精选）",
+            "pain_point": f"来源：{src}（当前免费大模型接口拥堵，已自动为您直出原文精选）",
             "use_case": src,
             "url": it.get("link", ""),
         })
     return {
-        "x_post": "今日免费 AI 接口高峰排队，已自动为您直出 15 条 GitHub 趋势榜与核心信源精选速览，点击标题直达原仓库。",
+        "x_post": "今日免费 AI 接口拥堵，已自动为您直出 15 条 GitHub 趋势榜与核心信源精选速览，点击标题直达原仓库。",
         "items": fallback_items,
     }
 
@@ -349,7 +381,7 @@ def _post_json(url: str, body: dict) -> None:
         data=json.dumps(body).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "DiscordBot (https://github.com, 2.2)",
+            "User-Agent": "DiscordBot (https://github.com, 2.4)",
         },
         method="POST",
     )
@@ -363,7 +395,7 @@ def _post_json(url: str, body: dict) -> None:
 
 
 def push_webhook(webhook_url: str, today_str: str, report: dict, md_content: str) -> None:
-    """Discord 专属多卡片推送（突破单条 10 卡片限制，自动按每批 8 张分批发送）。"""
+    """Discord 专属多卡片推送（自动按每批 8 张分批发送）。"""
     if "discord.com" in webhook_url:
         color_map = {
             "GitHub开源": 3066993,   # 极客亮绿 (#2ECC71)
@@ -395,7 +427,6 @@ def push_webhook(webhook_url: str, today_str: str, report: dict, md_content: str
                 "color": 15844367,  # 金黄色 (#F1C40F)
             })
 
-        # Discord 单条消息最多 10 个 Embed 且总字符上限 6000，按每批 8 个切片最稳妥
         batch_size = 8
         total_batches = (len(embeds) + batch_size - 1) // batch_size
         for batch_idx in range(total_batches):
@@ -431,7 +462,6 @@ def main() -> int:
     all_items: list[dict] = []
     seen_in_run: set[str] = set()
 
-    # 8 线程并发抓取所有 RSS 源，3 秒内完成
     with ThreadPoolExecutor(max_workers=8) as pool:
         future_map = {
             pool.submit(fetch_rss_items, name, url, cutoff): name
@@ -463,29 +493,30 @@ def main() -> int:
             print(f"{i}. [{item['source']}] {item['title']}\n   {item['link']}\n   {item['summary'][:120]}...")
         return 0
 
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    if not api_key and not or_key:
-        print("错误：未检测到 GEMINI_API_KEY 或 OPENROUTER_API_KEY。", file=sys.stderr)
+    groq_key = os.environ.get("GROQ_API_KEY", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not groq_key and not gemini_key:
+        print("错误：未检测到 GROQ_API_KEY 或 GEMINI_API_KEY。", file=sys.stderr)
         return 1
 
     prompt = build_prompt(all_items)
     report = None
-    if api_key:
-        try:
-            report = call_gemini_free(prompt, api_key)
-        except Exception as exc:
-            print(f"[WARN] Gemini 主力调用暂时拥堵: {exc}", file=sys.stderr)
 
-    if report is None and or_key:
+    if groq_key:
         try:
-            print("[INFO] 切换至 OpenRouter 免费备用引擎...")
-            report = call_openrouter_free(prompt, or_key)
+            report = call_groq_free(prompt, groq_key)
         except Exception as exc:
-            print(f"[WARN] OpenRouter 备用引擎异常: {exc}", file=sys.stderr)
+            print(f"[WARN] Groq 主力调用异常: {exc}", file=sys.stderr)
+
+    if report is None and gemini_key:
+        try:
+            print("[INFO] 切换至 Gemini 备用引擎...")
+            report = call_gemini_free(prompt, gemini_key)
+        except Exception as exc:
+            print(f"[WARN] Gemini 备用调用暂时拥堵: {exc}", file=sys.stderr)
 
     if report is None:
-        print("[INFO] 所有免费大模型接口当前均处于高峰排队，启用自动保底精选卡片...")
+        print("[INFO] 所有大模型接口当前均不可用，启用自动保底精选卡片...")
         report = build_fallback_report(all_items)
 
     today_str = datetime.date.today().strftime("%Y%m%d")
