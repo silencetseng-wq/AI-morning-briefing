@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 """
 全免费 GitHub + AI 行业情报早报自动化脚本（零第三方依赖，纯 Python 3 标准库）
-Groq 极速主力（2026最新免费模型池：qwen/qwen3-32b + openai/gpt-oss-120b）+ Gemini 双引擎 15 条版：
-1. 多线程并发抓取 11 个信源（3 秒内完成抓取）
-2. 优先使用 Groq 免费高速 API（1~2 秒秒出全中文总结，不排队）
-3. 自动回退 Google Gemini 免费版 + 无可用引擎时保底降级（永不红叉崩溃）
-4. 内置 sent_history.json 7 天滚动去重 + Discord 自动分批多卡片推送
+Groq 极速主力（qwen/qwen3-32b + openai/gpt-oss-120b）+ Gemini 双引擎 15 条全中文版
 """
 
 import argparse
@@ -37,7 +33,7 @@ RSS_FEEDS = [
     ("Reddit r/n8n", "https://www.reddit.com/r/n8n/top/.rss?t=day"),
 ]
 
-# 2. 2026年12月 Groq 免费版最新主力模型池 + Gemini 双保险回退链
+# 2. Groq 免费版主力模型池 + Gemini 双保险回退链
 GROQ_MODELS = (
     [os.environ["GROQ_MODEL"]]
     if os.environ.get("GROQ_MODEL")
@@ -110,7 +106,7 @@ def fetch_rss_items(source_name: str, url: str, cutoff: datetime.datetime) -> li
     """抓取并解析单个 RSS / Atom 源（单源超时 10 秒）。"""
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "AI-Intel-Bot/2.4 (+https://github.com)"},
+        headers={"User-Agent": "AI-Intel-Bot/2.5 (+https://github.com)"},
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
         xml_bytes = resp.read()
@@ -177,7 +173,7 @@ def parse_feed_xml(source_name: str, xml_bytes: bytes, cutoff: datetime.datetime
 
 
 def balanced_sample(items: list[dict], total_limit: int = 26) -> list[dict]:
-    """按信源轮询均衡抽样，控制总 Token 在 Groq 免费层 6000 TPM 安全线内。"""
+    """按信源轮询均衡抽样，控制总 Token 在 Groq 免费层安全线内。"""
     by_source: dict[str, list[dict]] = {}
     for it in items:
         by_source.setdefault(it["source"], []).append(it)
@@ -248,7 +244,6 @@ def call_groq_free(prompt: str, api_key: str) -> dict:
             "response_format": {"type": "json_object"},
             "temperature": 0.3,
         }
-        # Qwen3 关闭冗长思考输出，避免消耗多余 Token 与时间
         if "qwen3" in model:
             payload_dict["reasoning_effort"] = "none"
 
@@ -258,7 +253,7 @@ def call_groq_free(prompt: str, api_key: str) -> dict:
             headers={
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {api_key}",
-                "User-Agent": "AI-Intel-Bot/2.4",
+                "User-Agent": "AI-Intel-Bot/2.5",
             },
             method="POST",
         )
@@ -381,7 +376,7 @@ def _post_json(url: str, body: dict) -> None:
         data=json.dumps(body).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "DiscordBot (https://github.com, 2.4)",
+            "User-Agent": "DiscordBot (https://github.com, 2.5)",
         },
         method="POST",
     )
@@ -495,6 +490,8 @@ def main() -> int:
 
     groq_key = os.environ.get("GROQ_API_KEY", "").strip()
     gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    print(f"[INFO] 引擎检测 -> GROQ_API_KEY: {'已配置' if groq_key else '未检测到'} | GEMINI_API_KEY: {'已配置' if gemini_key else '未检测到'}")
+
     if not groq_key and not gemini_key:
         print("错误：未检测到 GROQ_API_KEY 或 GEMINI_API_KEY。", file=sys.stderr)
         return 1
