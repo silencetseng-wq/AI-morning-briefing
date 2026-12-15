@@ -1,37 +1,37 @@
-name: 每日 AI 行业情报早报 (07:45 UTC+8)
+name: Daily GitHub & AI Intel Briefing
 
 on:
   schedule:
-    # UTC 时间 23:45 = 北京时间次日 07:45
-    - cron: '45 23 * * *'
-  # 支持在 GitHub 网页端手动点击 "Run workflow" 立即试跑
+    # 每天 UTC 00:00 运行（即北京时间早上 08:00）
+    - cron: '0 0 * * *'
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  run-briefing:
+  build-and-push-briefing:
     runs-on: ubuntu-latest
     steps:
-      - name: 拉取仓库代码
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: 配置 Python 环境
+      - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: 运行 AI 早报流水线
+      - name: Run Briefing Script
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
         run: python3 ai_morning_briefing.py
 
-      - name: 备份早报 Markdown 文件（即使未填 Webhook 也可下载查看）
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daily-ai-briefing
-          path: briefing_*.md
-          if-no-files-found: ignore
+      - name: Save Briefing & History
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add briefing_*.md sent_history.json
+          git diff --staged --quiet || git commit -m "chore: update daily intel and dedup history"
+          git push
