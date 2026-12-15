@@ -25,7 +25,9 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
-        run: python3 ai_morning_briefing.py
+        run: |
+          echo "GROQ_LEN=${#GROQ_API_KEY}"
+          python3 ai_morning_briefing.py
 
       - name: Save Briefing & History
         run: |
