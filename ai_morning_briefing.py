@@ -1,11 +1,6 @@
 #!/usr/bin/env python3
 """
 全免费 GitHub + AI 行业情报早报自动化脚本（零第三方依赖，纯 Python 3 标准库）
-升级特性：
-1. 新增 GitHub 每日趋势榜（全站 / Python / TypeScript）开源情报源
-2. 内置 sent_history.json 7天滚动去重，杜绝连续几天重复推送同一项目
-3. 均衡抽样算法，避免后面信源被截断；摘要放宽至 500 字符保留技术细节
-4. Gemini 强制输出结构化 JSON，自动渲染为 Discord 多卡片（一项目一卡）+ 置顶短评
 """
 
 import argparse
@@ -23,27 +18,24 @@ from email.utils import parsedate_to_datetime
 
 # 1. 强化版信源：加入 GitHub 每日趋势榜 + 核心 AI 博客 + 实战社区
 RSS_FEEDS = [
-    # --- GitHub 开源趋势榜 ---
     ("GitHub Trending (All)", "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml"),
     ("GitHub Trending (Python)", "https://mshibanami.github.io/GitHubTrendingRSS/daily/python.xml"),
     ("GitHub Trending (TypeScript)", "https://mshibanami.github.io/GitHubTrendingRSS/daily/typescript.xml"),
-    # --- 官方与前沿技术博客 ---
     ("Hugging Face Blog", "https://huggingface.co/blog/feed.xml"),
     ("OpenAI News", "https://openai.com/news/rss.xml"),
     ("TechCrunch AI", "https://techcrunch.com/category/artificial-intelligence/feed/"),
     ("The Verge AI", "https://www.theverge.com/rss/ai-artificial-intelligence/index.xml"),
-    # --- 自动化与独立开发实战 ---
     ("Product Hunt AI", "https://www.producthunt.com/feed?category=ai"),
     ("n8n Blog", "https://blog.n8n.io/rss/"),
     ("Reddit r/LocalLLaMA", "https://www.reddit.com/r/LocalLLaMA/top/.rss?t=day"),
     ("Reddit r/n8n", "https://www.reddit.com/r/n8n/top/.rss?t=day"),
 ]
 
-# 2. Gemini 免费模型回退链
+# 2. 修复：恢复 Google AI Studio 当前可用的 3.x 免费模型回退链
 GEMINI_MODELS = (
     [os.environ["GEMINI_MODEL"]]
     if os.environ.get("GEMINI_MODEL")
-    else ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    else ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
 )
 LOOKBACK_HOURS = int(os.environ.get("LOOKBACK_HOURS", "48"))
 MAX_ITEMS_PER_FEED = 5
@@ -64,13 +56,13 @@ def load_history() -> dict[str, str]:
 
 
 def save_history(history: dict[str, str]) -> None:
-    """保存去重记录到本地（在 GitHub Actions 中可顺手 git push 持久化）。"""
+    """保存去重记录到本地。"""
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
 
 def strip_html(raw_text: str, max_len: int = 500) -> str:
-    """去除 HTML 标签并压缩空白，保留前 500 字符确保 GitHub README 核心简介不被截断。"""
+    """去除 HTML 标签并压缩空白，保留前 500 字符。"""
     if not raw_text:
         return ""
     text = html.unescape(raw_text)
@@ -456,7 +448,6 @@ def main() -> int:
         push_webhook(webhook_url, today_str, report, md_content)
         print("\n[OK] 已推送到 Discord 卡片频道")
 
-    # 记录本次实际入选推送的链接到历史去重文件
     for it in report.get("items", []):
         if it.get("url"):
             history[it["url"]] = today_iso
