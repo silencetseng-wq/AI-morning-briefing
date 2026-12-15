@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 全免费 GitHub + AI 行业情报早报自动化脚本（零第三方依赖，纯 Python 3 标准库）
-终极稳定提速版：
-1. 多线程并发抓取 11 个信源（3 秒内完成抓取）
-2. 内置 sent_history.json 7 天滚动去重，杜绝重复推送
-3. 针对 Google 免费 API 晚高峰 503 拥堵增加快速重试 + 无备用 Key 自动保底降级（永不红叉崩溃）
-4. Discord 多卡片（一项目一卡 + 颜色分级）+ 今日 X 短评
+终极 15 条大容量版：
+1. 多线程并发抓取 11 个信源（3 秒内完成抓取），每源抓取上限提升至 8 条
+2. 每次精选 15 条高价值项目（突破 Discord 单条 10 卡片上限，自动分两批连续推送）
+3. 内置 sent_history.json 7 天滚动去重，杜绝重复推送
+4. 针对 Google 免费 API 晚高峰 503 拥堵增加快速重试 + 无备用 Key 自动保底降级（永不红叉崩溃）
 """
 
 import argparse
@@ -44,7 +44,8 @@ GEMINI_MODELS = (
     else ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
 )
 LOOKBACK_HOURS = int(os.environ.get("LOOKBACK_HOURS", "48"))
-MAX_ITEMS_PER_FEED = 5
+MAX_ITEMS_PER_FEED = 8
+TARGET_ITEM_COUNT = 15
 HISTORY_FILE = "sent_history.json"
 
 
@@ -67,7 +68,7 @@ def save_history(history: dict[str, str]) -> None:
         json.dump(history, f, ensure_ascii=False, indent=2)
 
 
-def strip_html(raw_text: str, max_len: int = 400) -> str:
+def strip_html(raw_text: str, max_len: int = 350) -> str:
     """去除 HTML 标签并压缩空白。"""
     if not raw_text:
         return ""
@@ -104,7 +105,7 @@ def fetch_rss_items(source_name: str, url: str, cutoff: datetime.datetime) -> li
     """抓取并解析单个 RSS / Atom 源（单源超时 10 秒）。"""
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "AI-Intel-Bot/2.1 (+https://github.com)"},
+        headers={"User-Agent": "AI-Intel-Bot/2.2 (+https://github.com)"},
     )
     with urllib.request.urlopen(req, timeout=10) as resp:
         xml_bytes = resp.read()
@@ -131,7 +132,7 @@ def parse_feed_xml(source_name: str, xml_bytes: bytes, cutoff: datetime.datetime
                 "title": strip_html(title, 180),
                 "link": link,
                 "published": pub_raw,
-                "summary": strip_html(desc, 400),
+                "summary": strip_html(desc, 350),
             })
         return items
 
@@ -165,12 +166,12 @@ def parse_feed_xml(source_name: str, xml_bytes: bytes, cutoff: datetime.datetime
             "title": strip_html(title, 180),
             "link": link,
             "published": pub_raw,
-            "summary": strip_html(desc, 400),
+            "summary": strip_html(desc, 350),
         })
     return items
 
 
-def balanced_sample(items: list[dict], total_limit: int = 20) -> list[dict]:
+def balanced_sample(items: list[dict], total_limit: int = 35) -> list[dict]:
     """按信源轮询均衡抽样，避免靠前的信源把后面的 GitHub/Reddit 挤掉。"""
     by_source: dict[str, list[dict]] = {}
     for it in items:
@@ -187,15 +188,15 @@ def balanced_sample(items: list[dict], total_limit: int = 20) -> list[dict]:
 
 
 def build_prompt(items: list[dict]) -> str:
-    """构造紧凑型结构化 JSON 情报分析 Prompt，降低大模型推理耗时与 503 概率。"""
-    sampled = balanced_sample(items, total_limit=20)
+    """构造 15 条精选结构化 JSON 情报分析 Prompt。"""
+    sampled = balanced_sample(items, total_limit=35)
     articles_block = "\n\n".join(
         f"[{idx}] 来源: {it['source']}\n标题: {it['title']}\n链接: {it['link']}\n摘要: {it['summary']}"
         for idx, it in enumerate(sampled, 1)
     )
     return (
-        "你是资深开源技术与AI行业情报官。请从以下资讯中剔除纯资料合集(Awesome-xxx)和软文，"
-        "精选最有工程或商业价值的前 6 条（优先硬核 GitHub 项目与 AI 突破），严格输出纯 JSON（不要 ```json 标记）：\n"
+        f"你是资深开源技术与AI行业情报官。请从以下资讯中剔除纯资料合集(Awesome-xxx)和软文，"
+        f"精选最有工程或商业价值的前 {TARGET_ITEM_COUNT} 条（不足则全选，优先硬核 GitHub 开源项目与 AI 突破），严格输出纯 JSON（不要 ```json 标记）：\n"
         "{\n"
         '  "x_post": "挑最炸裂的一条，写一段90字以内、犀利有观点的中文X(Twitter)短评",\n'
         '  "items": [\n'
@@ -224,7 +225,7 @@ def extract_json_from_text(raw: str) -> dict:
 
 
 def call_gemini_free(prompt: str, api_key: str) -> dict:
-    """调用 Google Gemini 免费版 API（单次超时 45 秒 + 503 快速切换，避免死等）。"""
+    """调用 Google Gemini 免费版 API（单次超时 55 秒 + 503 快速切换）。"""
     payload = json.dumps({
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
@@ -233,7 +234,6 @@ def call_gemini_free(prompt: str, api_key: str) -> dict:
         },
     }).encode("utf-8")
     last_err = None
-    # 对主力模型在 503 高峰时给两次快速尝试机会，再顺序回退其他模型
     attempt_sequence = [GEMINI_MODELS[0]] + GEMINI_MODELS
     for idx, model in enumerate(attempt_sequence, 1):
         endpoint = (
@@ -247,7 +247,7 @@ def call_gemini_free(prompt: str, api_key: str) -> dict:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urllib.request.urlopen(req, timeout=55) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             candidates = data.get("candidates") or []
             if not candidates:
@@ -255,7 +255,7 @@ def call_gemini_free(prompt: str, api_key: str) -> dict:
             parts = candidates[0].get("content", {}).get("parts", [])
             raw_text = "".join(p.get("text", "") for p in parts).strip()
             parsed = extract_json_from_text(raw_text)
-            print(f"[OK] 使用模型 {model} 生成结构化早报")
+            print(f"[OK] 使用模型 {model} 生成 {len(parsed.get('items', []))} 条结构化早报")
             return parsed
         except urllib.error.HTTPError as exc:
             err_body = exc.read().decode("utf-8", errors="replace")
@@ -286,7 +286,7 @@ def call_openrouter_free(prompt: str, api_key: str) -> dict:
         headers={
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
-            "User-Agent": "AI-Intel-Bot/2.1",
+            "User-Agent": "AI-Intel-Bot/2.2",
         },
         method="POST",
     )
@@ -305,8 +305,8 @@ def call_openrouter_free(prompt: str, api_key: str) -> dict:
 
 
 def build_fallback_report(items: list[dict]) -> dict:
-    """当所有免费大模型接口全线拥堵 503 时，自动生成精选保底卡片，确保流水线不中断。"""
-    sampled = balanced_sample(items, total_limit=6)
+    """当所有免费大模型接口全线拥堵 503 时，自动生成 15 条精选保底卡片。"""
+    sampled = balanced_sample(items, total_limit=TARGET_ITEM_COUNT)
     fallback_items = []
     for it in sampled:
         src = it.get("source", "")
@@ -322,7 +322,7 @@ def build_fallback_report(items: list[dict]) -> dict:
             "url": it.get("link", ""),
         })
     return {
-        "x_post": "今日免费 AI 接口高峰排队，已自动为您直出 GitHub 趋势榜与核心信源精选速览，点击标题直达原仓库。",
+        "x_post": "今日免费 AI 接口高峰排队，已自动为您直出 15 条 GitHub 趋势榜与核心信源精选速览，点击标题直达原仓库。",
         "items": fallback_items,
     }
 
@@ -349,7 +349,7 @@ def _post_json(url: str, body: dict) -> None:
         data=json.dumps(body).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "DiscordBot (https://github.com, 2.1)",
+            "User-Agent": "DiscordBot (https://github.com, 2.2)",
         },
         method="POST",
     )
@@ -363,7 +363,7 @@ def _post_json(url: str, body: dict) -> None:
 
 
 def push_webhook(webhook_url: str, today_str: str, report: dict, md_content: str) -> None:
-    """Discord 专属多卡片（一项目一Embed卡片 + 颜色分级）推送，兼顾飞书/Slack。"""
+    """Discord 专属多卡片推送（突破单条 10 卡片限制，自动按每批 8 张分批发送）。"""
     if "discord.com" in webhook_url:
         color_map = {
             "GitHub开源": 3066993,   # 极客亮绿 (#2ECC71)
@@ -371,7 +371,7 @@ def push_webhook(webhook_url: str, today_str: str, report: dict, md_content: str
             "效率工具": 3447003,     # 科技亮蓝 (#3498DB)
         }
         embeds = []
-        for idx, it in enumerate(report.get("items", [])[:8], 1):
+        for idx, it in enumerate(report.get("items", [])[:TARGET_ITEM_COUNT], 1):
             cat = it.get("category", "GitHub开源")
             color = 3066993 if "GitHub" in cat else color_map.get(cat, 3447003)
             stars = "⭐" * max(1, min(5, int(it.get("stars", 4))))
@@ -395,10 +395,22 @@ def push_webhook(webhook_url: str, today_str: str, report: dict, md_content: str
                 "color": 15844367,  # 金黄色 (#F1C40F)
             })
 
-        _post_json(webhook_url, {
-            "content": f"📡 **GitHub & AI 每日硬核情报简报 ({today_str})**",
-            "embeds": embeds[:10],
-        })
+        # Discord 单条消息最多 10 个 Embed 且总字符上限 6000，按每批 8 个切片最稳妥
+        batch_size = 8
+        total_batches = (len(embeds) + batch_size - 1) // batch_size
+        for batch_idx in range(total_batches):
+            chunk = embeds[batch_idx * batch_size : (batch_idx + 1) * batch_size]
+            header = (
+                f"📡 **GitHub & AI 每日硬核情报简报 ({today_str}) — 共 {len(report.get('items', []))} 条**"
+                if batch_idx == 0
+                else f"📡 **硬核情报简报 ({today_str}) — 续 ({batch_idx + 1}/{total_batches})**"
+            )
+            _post_json(webhook_url, {
+                "content": header,
+                "embeds": chunk,
+            })
+            if batch_idx < total_batches - 1:
+                time.sleep(1)
         return
 
     if "open.feishu.cn" in webhook_url:
@@ -447,7 +459,7 @@ def main() -> int:
 
     if args.dry_run:
         print("\n=== DRY-RUN 去重与均衡抽样预览 ===")
-        for i, item in enumerate(balanced_sample(all_items, 8), 1):
+        for i, item in enumerate(balanced_sample(all_items, TARGET_ITEM_COUNT), 1):
             print(f"{i}. [{item['source']}] {item['title']}\n   {item['link']}\n   {item['summary'][:120]}...")
         return 0
 
